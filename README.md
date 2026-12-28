@@ -63,6 +63,44 @@ Scripts can then sign with `--account lottery-deployer`. The deploy script itsel
 | `forge test` | Run all tests |
 | `forge test --match-test <name> -vvvv` | Run one test with a full trace |
 
+## Check a round yourself
+
+You can check any round with public chain data. You need no account or permission, only the contract address and an RPC URL:
+
+```sh
+export LOTTERY=<contract address>
+export RPC_URL=<Sepolia RPC URL>
+```
+
+**1. Read the round.** This example uses round 1:
+
+```sh
+cast call $LOTTERY "getRound(uint256)((uint256,uint256,uint256,uint8))" 1 --rpc-url $RPC_URL
+cast call $LOTTERY "getTicketCount(uint256)(uint256)" 1 --rpc-url $RPC_URL
+cast call $LOTTERY "getTicketOwners(uint256,uint256,uint256)(address[])" 1 0 100 --rpc-url $RPC_URL
+```
+
+`getRound` returns the ticket price in wei, the end time as a Unix timestamp, the pool in wei, and the state: 0 is `OPEN`, 1 is `CALCULATING` and 2 is `CLOSED`.
+
+`getTicketOwners` returns one page of owners in ticket order. The last two numbers are the first ticket index, which starts at 0, and the largest number of owners to return. For a large round, raise the first ticket index until a page comes back empty.
+
+**2. Read the events.** Start from the block in which the contract was deployed:
+
+```sh
+cast logs --address $LOTTERY --from-block <deployment block> --rpc-url $RPC_URL "RoundOpened(uint256 indexed roundId, uint256 ticketPrice, uint256 endTime)" 1
+cast logs --address $LOTTERY --from-block <deployment block> --rpc-url $RPC_URL "TicketBought(uint256 indexed roundId, uint256 ticketIndex, address indexed buyer)" 1
+```
+
+When a round ends, it emits `DrawPending(uint256 indexed roundId, uint256 ticketCount, uint256 pool)` if it has tickets, or `EmptyRoundClosed(uint256 indexed roundId)` if it has none. Some RPC providers limit how many blocks one request can cover.
+
+**3. Compare them.**
+
+- The price and end time in `RoundOpened` match `getRound`.
+- The buyers in `TicketBought`, in order, match `getTicketOwners`.
+- The pool equals the ticket price multiplied by the ticket count.
+
+Checking the random number, winner and payout will be added when those features are built.
+
 ## Dependencies
 
 Dependencies are git submodules in `lib/`, each pinned to a release commit.

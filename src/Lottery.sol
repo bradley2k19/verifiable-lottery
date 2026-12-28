@@ -30,7 +30,7 @@ contract Lottery is Ownable2Step {
     mapping(uint256 roundId => Round) private _rounds;
 
     /// @dev Ticket owners by ticket index, starting at 0.
-    mapping(uint256 roundId => address[]) internal _tickets;
+    mapping(uint256 roundId => address[]) private _tickets;
 
     event RoundOpened(uint256 indexed roundId, uint256 ticketPrice, uint256 endTime);
     event TicketBought(uint256 indexed roundId, uint256 ticketIndex, address indexed buyer);
@@ -46,6 +46,7 @@ contract Lottery is Ownable2Step {
     error EndTimeNotInFuture(uint256 endTime, uint256 currentTime);
     error RoundTooLong(uint256 duration, uint256 maxDuration);
     error RoundDoesNotExist(uint256 roundId);
+    error TicketDoesNotExist(uint256 roundId, uint256 ticketIndex);
     error RoundNotOpen(uint256 roundId, RoundState state);
     error TicketSalesEnded(uint256 roundId, uint256 endTime);
     error TicketSalesNotEnded(uint256 roundId, uint256 endTime);
@@ -118,6 +119,44 @@ contract Lottery is Ownable2Step {
     /// @dev Reverts for an unknown ID, because an empty record would look like an open round.
     function getRound(uint256 roundId) external view returns (Round memory) {
         return _existingRound(roundId);
+    }
+
+    /// @notice Returns the number of tickets sold in a round.
+    function getTicketCount(uint256 roundId) external view returns (uint256) {
+        _existingRound(roundId);
+        return _tickets[roundId].length;
+    }
+
+    /// @notice Returns the owner of one ticket.
+    /// @param ticketIndex Position of the ticket in the round, starting at 0.
+    function getTicketOwner(uint256 roundId, uint256 ticketIndex) external view returns (address) {
+        _existingRound(roundId);
+        address[] storage tickets = _tickets[roundId];
+        if (ticketIndex >= tickets.length) revert TicketDoesNotExist(roundId, ticketIndex);
+        return tickets[ticketIndex];
+    }
+
+    /// @notice Returns one page of ticket owners, in ticket order.
+    /// @dev Returns fewer than `count` owners on the last page, and none if `start` is past the end.
+    /// @param start Index of the first ticket to return.
+    /// @param count Largest number of owners to return.
+    function getTicketOwners(uint256 roundId, uint256 start, uint256 count)
+        external
+        view
+        returns (address[] memory owners)
+    {
+        _existingRound(roundId);
+        address[] storage tickets = _tickets[roundId];
+        uint256 total = tickets.length;
+        if (start >= total) return owners;
+
+        // Compares sizes instead of adding start and count, which could overflow.
+        uint256 available = total - start;
+        uint256 size = count < available ? count : available;
+        owners = new address[](size);
+        for (uint256 i = 0; i < size; ++i) {
+            owners[i] = tickets[start + i];
+        }
     }
 
     /// @notice Always reverts. Only the owner can open rounds, so renouncing would end the lottery permanently.

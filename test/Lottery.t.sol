@@ -6,16 +6,12 @@ import {Vm} from "forge-std/Vm.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Lottery} from "../src/Lottery.sol";
 
-/// @dev Gives tests direct access to state changes and the ticket list.
+/// @dev Gives tests direct access to state changes.
 contract LotteryHarness is Lottery {
     constructor(address initialOwner) Lottery(initialOwner) {}
 
     function exposedTransition(uint256 roundId, RoundState to) external {
         _transition(roundId, to);
-    }
-
-    function exposedTickets(uint256 roundId) external view returns (address[] memory) {
-        return _tickets[roundId];
     }
 }
 
@@ -273,9 +269,13 @@ contract LotteryTest is Test {
         return lottery.getRound(roundId).pool;
     }
 
+    function _allTickets(uint256 roundId) internal view returns (address[] memory) {
+        return lottery.getTicketOwners(roundId, 0, type(uint256).max);
+    }
+
     function _assertNoSales(uint256 roundId) internal view {
         assertEq(_pool(roundId), 0, "pool");
-        assertEq(lottery.exposedTickets(roundId).length, 0, "tickets");
+        assertEq(lottery.getTicketCount(roundId), 0, "tickets");
         assertEq(address(lottery).balance, 0, "balance");
     }
 
@@ -288,7 +288,7 @@ contract LotteryTest is Test {
         uint256 ticketIndex = _buy(player, 1, PRICE);
 
         assertEq(ticketIndex, 0);
-        address[] memory tickets = lottery.exposedTickets(1);
+        address[] memory tickets = _allTickets(1);
         assertEq(tickets.length, 1);
         assertEq(tickets[0], player);
         assertEq(_pool(1), PRICE);
@@ -306,7 +306,7 @@ contract LotteryTest is Test {
             assertEq(_buy(buyers[i], 1, PRICE), i);
         }
 
-        address[] memory tickets = lottery.exposedTickets(1);
+        address[] memory tickets = _allTickets(1);
         assertEq(tickets.length, buyers.length);
         for (uint256 i = 0; i < buyers.length; ++i) {
             assertEq(tickets[i], buyers[i]);
@@ -405,8 +405,8 @@ contract LotteryTest is Test {
         _open(PRICE * 3, END);
         assertEq(_buy(other, 2, PRICE * 3), 0);
 
-        address[] memory first = lottery.exposedTickets(1);
-        address[] memory second = lottery.exposedTickets(2);
+        address[] memory first = _allTickets(1);
+        address[] memory second = _allTickets(2);
         assertEq(first.length, 2);
         assertEq(first[0], player);
         assertEq(first[1], player);
@@ -454,7 +454,7 @@ contract LotteryTest is Test {
         }
         uint256 lateTicketGas = _buyAndMeasureGas();
 
-        assertEq(lottery.exposedTickets(1).length, 500);
+        assertEq(lottery.getTicketCount(1), 500);
         assertApproxEqAbs(lateTicketGas, secondTicketGas, 100);
     }
 
@@ -483,12 +483,12 @@ contract LotteryTest is Test {
             if (kind <= 1) {
                 assertEq(_buy(buyer, 2, price), sold, "ticket index");
                 ++sold;
-                assertEq(lottery.exposedTickets(2)[sold - 1], buyer, "ticket owner");
+                assertEq(lottery.getTicketOwner(2, sold - 1), buyer, "ticket owner");
             } else {
                 _checkRejectedPurchase(kind, random >> 16, buyer, price);
             }
 
-            assertEq(lottery.exposedTickets(2).length, sold, "tickets sold");
+            assertEq(lottery.getTicketCount(2), sold, "tickets sold");
             assertEq(_pool(2), price * sold, "pool");
             assertEq(address(lottery).balance, price * (sold + 1), "balance");
         }
@@ -524,11 +524,7 @@ contract LotteryTest is Test {
     function _salesSnapshot() internal view returns (bytes32) {
         return keccak256(
             abi.encode(
-                lottery.getRound(1),
-                lottery.getRound(2),
-                lottery.exposedTickets(1),
-                lottery.exposedTickets(2),
-                address(lottery).balance
+                lottery.getRound(1), lottery.getRound(2), _allTickets(1), _allTickets(2), address(lottery).balance
             )
         );
     }
@@ -721,14 +717,14 @@ contract LotteryTest is Test {
         vm.warp(END);
 
         Lottery.Round memory expected = lottery.getRound(1);
-        bytes32 ticketsBefore = keccak256(abi.encode(lottery.exposedTickets(1)));
+        bytes32 ticketsBefore = keccak256(abi.encode(_allTickets(1)));
         uint256 balanceBefore = address(lottery).balance;
 
         lottery.closeRound(1);
 
         expected.state = ticketCount == 0 ? Lottery.RoundState.CLOSED : Lottery.RoundState.CALCULATING;
         assertEq(keccak256(abi.encode(lottery.getRound(1))), keccak256(abi.encode(expected)), "round");
-        assertEq(keccak256(abi.encode(lottery.exposedTickets(1))), ticketsBefore, "tickets");
+        assertEq(keccak256(abi.encode(_allTickets(1))), ticketsBefore, "tickets");
         assertEq(address(lottery).balance, balanceBefore, "balance");
         assertEq(lottery.currentRoundId(), 1, "current round");
     }
@@ -753,6 +749,139 @@ contract LotteryTest is Test {
         assertEq(next.endTime, END + 1 days);
         assertEq(next.pool, 0);
         assertEq(uint256(next.state), uint256(Lottery.RoundState.OPEN));
+    }
+
+    // Reading tickets
+
+    /// @dev Opens round 1 and sells five tickets to different buyers. Returns the expected owners.
+    function _openWithFiveBuyers() internal returns (address[] memory buyers) {
+        _open(PRICE, END);
+        buyers = new address[](5);
+        for (uint256 i = 0; i < buyers.length; ++i) {
+            buyers[i] = address(uint160(0x20000 + i));
+            _buy(buyers[i], 1, PRICE);
+        }
+    }
+
+    /// @dev Checks a page against the expected owners, starting at `start`.
+    function _assertPage(address[] memory page, address[] memory expected, uint256 start, uint256 size) internal pure {
+        assertEq(page.length, size, "page size");
+        for (uint256 i = 0; i < size; ++i) {
+            assertEq(page[i], expected[start + i], "ticket owner");
+        }
+    }
+
+    /// @dev Reads as an unrelated address, to show that no permission is needed.
+    function _assertTicketsReadable(uint256 roundId, address[] memory expected) internal {
+        vm.startPrank(makeAddr("unrelated"));
+        assertEq(lottery.getTicketCount(roundId), expected.length, "ticket count");
+        for (uint256 i = 0; i < expected.length; ++i) {
+            assertEq(lottery.getTicketOwner(roundId, i), expected[i], "ticket owner");
+        }
+        _assertPage(lottery.getTicketOwners(roundId, 0, expected.length), expected, 0, expected.length);
+        vm.stopPrank();
+    }
+
+    function test_ReadTickets_InEveryStateAndAfterNextRoundOpens() public {
+        address[] memory buyers = _openWithFiveBuyers();
+        _assertTicketsReadable(1, buyers);
+
+        vm.warp(END);
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CALCULATING);
+        _assertTicketsReadable(1, buyers);
+
+        lottery.exposedTransition(1, Lottery.RoundState.CLOSED);
+        _assertTicketsReadable(1, buyers);
+
+        _open(PRICE, END + 1 days);
+        _buy(player, 2, PRICE);
+        address[] memory second = new address[](1);
+        second[0] = player;
+        _assertTicketsReadable(1, buyers);
+        _assertTicketsReadable(2, second);
+    }
+
+    function test_ReadTickets_EmptyRound() public {
+        _open(PRICE, END);
+        _assertTicketsReadable(1, new address[](0));
+        vm.expectRevert(abi.encodeWithSelector(Lottery.TicketDoesNotExist.selector, 1, 0));
+        lottery.getTicketOwner(1, 0);
+    }
+
+    function test_ReadTickets_RevertWhen_RoundDoesNotExist() public {
+        _openWithFiveBuyers();
+        uint256[3] memory unknown = [uint256(0), 2, type(uint256).max];
+        for (uint256 i = 0; i < unknown.length; ++i) {
+            bytes memory expected = abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, unknown[i]);
+            vm.expectRevert(expected);
+            lottery.getTicketCount(unknown[i]);
+            vm.expectRevert(expected);
+            lottery.getTicketOwner(unknown[i], 0);
+            vm.expectRevert(expected);
+            lottery.getTicketOwners(unknown[i], 0, 1);
+        }
+    }
+
+    function test_GetTicketOwner_RevertWhen_TicketDoesNotExist() public {
+        _openWithFiveBuyers();
+        uint256[2] memory unknown = [uint256(5), type(uint256).max];
+        for (uint256 i = 0; i < unknown.length; ++i) {
+            vm.expectRevert(abi.encodeWithSelector(Lottery.TicketDoesNotExist.selector, 1, unknown[i]));
+            lottery.getTicketOwner(1, unknown[i]);
+        }
+    }
+
+    function test_GetTicketOwners_LastPartialPage() public {
+        address[] memory buyers = _openWithFiveBuyers();
+        _assertPage(lottery.getTicketOwners(1, 0, 3), buyers, 0, 3);
+        _assertPage(lottery.getTicketOwners(1, 3, 3), buyers, 3, 2);
+    }
+
+    function test_GetTicketOwners_StartPastEndIsEmpty() public {
+        _openWithFiveBuyers();
+        assertEq(lottery.getTicketOwners(1, 5, 1).length, 0);
+        assertEq(lottery.getTicketOwners(1, 6, 1).length, 0);
+        assertEq(lottery.getTicketOwners(1, type(uint256).max, 1).length, 0);
+    }
+
+    function test_GetTicketOwners_CountOfZeroIsEmpty() public {
+        _openWithFiveBuyers();
+        assertEq(lottery.getTicketOwners(1, 0, 0).length, 0);
+        assertEq(lottery.getTicketOwners(1, 4, 0).length, 0);
+    }
+
+    function test_GetTicketOwners_MaximumCountReturnsTheRest() public {
+        address[] memory buyers = _openWithFiveBuyers();
+        _assertPage(lottery.getTicketOwners(1, 0, type(uint256).max), buyers, 0, 5);
+        _assertPage(lottery.getTicketOwners(1, 2, type(uint256).max), buyers, 2, 3);
+        _assertPage(lottery.getTicketOwners(1, 4, type(uint256).max), buyers, 4, 1);
+    }
+
+    function test_GetTicketOwners_MaximumStartAndCountIsEmpty() public {
+        _openWithFiveBuyers();
+        assertEq(lottery.getTicketOwners(1, type(uint256).max, type(uint256).max).length, 0);
+    }
+
+    function testFuzz_GetTicketOwners_JoinedPagesMatchSales(uint256 ticketCount, uint256 pageSize) public {
+        ticketCount = bound(ticketCount, 0, 30);
+        pageSize = bound(pageSize, 1, 35);
+        _open(PRICE, END);
+        address[] memory buyers = new address[](ticketCount);
+        for (uint256 i = 0; i < ticketCount; ++i) {
+            buyers[i] = address(uint160(0x20000 + i));
+            _buy(buyers[i], 1, PRICE);
+        }
+
+        uint256 read;
+        while (true) {
+            address[] memory page = lottery.getTicketOwners(1, read, pageSize);
+            if (page.length == 0) break;
+            assertLe(page.length, pageSize);
+            _assertPage(page, buyers, read, page.length);
+            read += page.length;
+        }
+        assertEq(read, ticketCount);
     }
 
     // Ownership
