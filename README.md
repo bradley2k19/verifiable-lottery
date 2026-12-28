@@ -2,7 +2,7 @@
 
 An on-chain lottery on the Ethereum **Sepolia testnet**. Players buy tickets while a round is open. When the round ends, the contract requests a random number from [Chainlink VRF v2.5](https://docs.chain.link/vrf), picks the winning ticket and pays out the whole pool.
 
-> **Status:** in development. The contract can open rounds and sell tickets, but closing a round, draws and payouts are not built yet. Progress is on the [project board](https://github.com/users/bradley2k19/projects/2).
+> **Status:** in development. The contract can open rounds, sell tickets and close rounds, but draws and payouts are not built yet. Progress is on the [project board](https://github.com/users/bradley2k19/projects/2).
 
 This project uses testnet ETH only. It is never deployed to Ethereum mainnet.
 
