@@ -1,0 +1,23 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+keystore/
+keystores/
+
+# Foundry output
+cache/
+out/
+broadcast/
+
+# Coverage and reports
+lcov.info
+coverage/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
