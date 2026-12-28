@@ -17,6 +17,7 @@ contract Lottery is Ownable2Step {
     struct Round {
         uint256 ticketPrice;
         uint256 endTime;
+        uint256 pool;
         RoundState state;
     }
 
@@ -28,13 +29,20 @@ contract Lottery is Ownable2Step {
 
     mapping(uint256 roundId => Round) private _rounds;
 
+    /// @dev Ticket owners by ticket index, starting at 0.
+    mapping(uint256 roundId => address[]) internal _tickets;
+
     event RoundOpened(uint256 indexed roundId, uint256 ticketPrice, uint256 endTime);
+    event TicketBought(uint256 indexed roundId, uint256 ticketIndex, address indexed buyer);
 
     error CurrentRoundNotClosed(uint256 roundId, RoundState state);
     error ZeroTicketPrice();
     error EndTimeNotInFuture(uint256 endTime, uint256 currentTime);
     error RoundTooLong(uint256 duration, uint256 maxDuration);
     error RoundDoesNotExist(uint256 roundId);
+    error RoundNotOpen(uint256 roundId, RoundState state);
+    error TicketSalesEnded(uint256 roundId, uint256 endTime);
+    error IncorrectPayment(uint256 sent, uint256 ticketPrice);
     error InvalidTransition(uint256 roundId, RoundState from, RoundState to);
     error RenounceOwnershipDisabled();
 
@@ -57,9 +65,27 @@ contract Lottery is Ownable2Step {
 
         roundId = previousId + 1;
         currentRoundId = roundId;
-        _rounds[roundId] = Round({ticketPrice: ticketPrice, endTime: endTime, state: RoundState.OPEN});
+        _rounds[roundId] = Round({ticketPrice: ticketPrice, endTime: endTime, pool: 0, state: RoundState.OPEN});
 
         emit RoundOpened(roundId, ticketPrice, endTime);
+    }
+
+    /// @notice Buys one ticket for the exact ticket price.
+    /// @param roundId Round to buy into. A delayed transaction reverts instead of joining a later round.
+    /// @return ticketIndex Position of the ticket in the round, starting at 0.
+    function buyTicket(uint256 roundId) external payable returns (uint256 ticketIndex) {
+        Round storage round = _existingRound(roundId);
+        if (round.state != RoundState.OPEN) revert RoundNotOpen(roundId, round.state);
+        if (block.timestamp >= round.endTime) revert TicketSalesEnded(roundId, round.endTime);
+        if (msg.value != round.ticketPrice) revert IncorrectPayment(msg.value, round.ticketPrice);
+
+        address[] storage tickets = _tickets[roundId];
+        ticketIndex = tickets.length;
+        tickets.push(msg.sender);
+        // Counted here because the contract balance can also hold forced ETH and unclaimed prizes.
+        round.pool += msg.value;
+
+        emit TicketBought(roundId, ticketIndex, msg.sender);
     }
 
     /// @notice Returns a past or current round.

@@ -5,12 +5,16 @@ import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Lottery} from "../src/Lottery.sol";
 
-/// @dev Exposes the internal state change, which no public function uses yet.
+/// @dev Exposes the state change and ticket list, which have no public functions yet.
 contract LotteryHarness is Lottery {
     constructor(address initialOwner) Lottery(initialOwner) {}
 
     function exposedTransition(uint256 roundId, RoundState to) external {
         _transition(roundId, to);
+    }
+
+    function exposedTickets(uint256 roundId) external view returns (address[] memory) {
+        return _tickets[roundId];
     }
 }
 
@@ -254,6 +258,278 @@ contract LotteryTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Lottery.InvalidTransition.selector, roundId, from, to));
         lottery.exposedTransition(roundId, to);
         _assertRound(roundId, PRICE, END, from);
+    }
+
+    // Buying tickets
+
+    function _buy(address buyer, uint256 roundId, uint256 payment) internal returns (uint256) {
+        vm.deal(buyer, payment);
+        vm.prank(buyer);
+        return lottery.buyTicket{value: payment}(roundId);
+    }
+
+    function _pool(uint256 roundId) internal view returns (uint256) {
+        return lottery.getRound(roundId).pool;
+    }
+
+    function _assertNoSales(uint256 roundId) internal view {
+        assertEq(_pool(roundId), 0, "pool");
+        assertEq(lottery.exposedTickets(roundId).length, 0, "tickets");
+        assertEq(address(lottery).balance, 0, "balance");
+    }
+
+    function test_BuyTicket_RecordsTicketAndEmitsEvent() public {
+        _open(PRICE, END);
+        _assertNoSales(1);
+
+        vm.expectEmit(address(lottery));
+        emit Lottery.TicketBought(1, 0, player);
+        uint256 ticketIndex = _buy(player, 1, PRICE);
+
+        assertEq(ticketIndex, 0);
+        address[] memory tickets = lottery.exposedTickets(1);
+        assertEq(tickets.length, 1);
+        assertEq(tickets[0], player);
+        assertEq(_pool(1), PRICE);
+        assertEq(address(lottery).balance, PRICE);
+        _assertRound(1, PRICE, END, Lottery.RoundState.OPEN);
+    }
+
+    function test_BuyTicket_SeveralBuyersAndRepeatPurchasesKeepOrder() public {
+        _open(PRICE, END);
+        address other = makeAddr("other");
+        address[4] memory buyers = [player, other, player, owner];
+        for (uint256 i = 0; i < buyers.length; ++i) {
+            vm.expectEmit(address(lottery));
+            emit Lottery.TicketBought(1, i, buyers[i]);
+            assertEq(_buy(buyers[i], 1, PRICE), i);
+        }
+
+        address[] memory tickets = lottery.exposedTickets(1);
+        assertEq(tickets.length, buyers.length);
+        for (uint256 i = 0; i < buyers.length; ++i) {
+            assertEq(tickets[i], buyers[i]);
+        }
+        assertEq(_pool(1), PRICE * 4);
+        assertEq(address(lottery).balance, PRICE * 4);
+    }
+
+    function test_BuyTicket_AcceptedOneSecondBeforeEndTime() public {
+        _open(PRICE, END);
+        vm.warp(END - 1);
+        assertEq(_buy(player, 1, PRICE), 0);
+        assertEq(_pool(1), PRICE);
+    }
+
+    function test_BuyTicket_RevertWhen_ExactlyAtEndTime() public {
+        _checkTooLate(END);
+    }
+
+    function test_BuyTicket_RevertWhen_OneSecondAfterEndTime() public {
+        _checkTooLate(END + 1);
+    }
+
+    function _checkTooLate(uint256 time) internal {
+        _open(PRICE, END);
+        vm.warp(time);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.TicketSalesEnded.selector, 1, END));
+        _buy(player, 1, PRICE);
+        _assertNoSales(1);
+    }
+
+    function test_BuyTicket_RevertWhen_PaymentIsOneWeiLess() public {
+        _checkWrongPayment(PRICE - 1);
+    }
+
+    function test_BuyTicket_RevertWhen_PaymentIsOneWeiMore() public {
+        _checkWrongPayment(PRICE + 1);
+    }
+
+    function test_BuyTicket_RevertWhen_PaymentIsZero() public {
+        _checkWrongPayment(0);
+    }
+
+    function _checkWrongPayment(uint256 payment) internal {
+        _open(PRICE, END);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.IncorrectPayment.selector, payment, PRICE));
+        _buy(player, 1, payment);
+        _assertNoSales(1);
+    }
+
+    function test_BuyTicket_RevertWhen_RoundIsCalculating() public {
+        _checkNotOpen(Lottery.RoundState.CALCULATING);
+    }
+
+    function test_BuyTicket_RevertWhen_RoundIsClosed() public {
+        _checkNotOpen(Lottery.RoundState.CLOSED);
+    }
+
+    /// @dev Runs before the end time, so only the state can cause the revert.
+    function _checkNotOpen(Lottery.RoundState state) internal {
+        _openInState(state);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundNotOpen.selector, 1, state));
+        _buy(player, 1, PRICE);
+        _assertNoSales(1);
+    }
+
+    function test_BuyTicket_RevertWhen_RoundDoesNotExist() public {
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, 1));
+        _buy(player, 1, PRICE);
+
+        _open(PRICE, END);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, 0));
+        _buy(player, 0, PRICE);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, 2));
+        _buy(player, 2, PRICE);
+        _assertNoSales(1);
+    }
+
+    function test_BuyTicket_DelayedPurchaseCannotJoinLaterRound() public {
+        _openInState(Lottery.RoundState.CLOSED);
+        _open(PRICE, END);
+
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundNotOpen.selector, 1, Lottery.RoundState.CLOSED));
+        _buy(player, 1, PRICE);
+        _assertNoSales(1);
+        _assertNoSales(2);
+    }
+
+    function test_BuyTicket_RoundsKeepSeparateTicketsAndPools() public {
+        address other = makeAddr("other");
+        _open(PRICE, END);
+        _buy(player, 1, PRICE);
+        _buy(player, 1, PRICE);
+        lottery.exposedTransition(1, Lottery.RoundState.CLOSED);
+
+        _open(PRICE * 3, END);
+        assertEq(_buy(other, 2, PRICE * 3), 0);
+
+        address[] memory first = lottery.exposedTickets(1);
+        address[] memory second = lottery.exposedTickets(2);
+        assertEq(first.length, 2);
+        assertEq(first[0], player);
+        assertEq(first[1], player);
+        assertEq(second.length, 1);
+        assertEq(second[0], other);
+        assertEq(_pool(1), PRICE * 2);
+        assertEq(_pool(2), PRICE * 3);
+        assertEq(address(lottery).balance, PRICE * 5);
+    }
+
+    function test_PlainEthTransfersAndUnknownCallsRevert() public {
+        _open(PRICE, END);
+        vm.deal(player, PRICE * 2);
+
+        vm.prank(player);
+        (bool plainAccepted,) = address(lottery).call{value: PRICE}("");
+        assertFalse(plainAccepted);
+
+        vm.prank(player);
+        (bool unknownAccepted,) = address(lottery).call{value: PRICE}(hex"deadbeef");
+        assertFalse(unknownAccepted);
+
+        assertEq(player.balance, PRICE * 2);
+        _assertNoSales(1);
+    }
+
+    function test_ForcedEthDoesNotChangePool() public {
+        _open(PRICE, END);
+        _buy(player, 1, PRICE);
+        vm.deal(address(lottery), address(lottery).balance + 5 ether);
+        assertEq(_pool(1), PRICE);
+
+        _buy(player, 1, PRICE);
+        assertEq(_pool(1), PRICE * 2);
+        assertEq(address(lottery).balance, PRICE * 2 + 5 ether);
+    }
+
+    /// @dev Starts at the second ticket, because the first also writes to empty storage.
+    function test_BuyTicket_CostDoesNotGrowWithTicketsSold() public {
+        _open(PRICE, END);
+        _buy(player, 1, PRICE);
+        uint256 secondTicketGas = _buyAndMeasureGas();
+        for (uint256 i = 2; i < 499; ++i) {
+            _buy(player, 1, PRICE);
+        }
+        uint256 lateTicketGas = _buyAndMeasureGas();
+
+        assertEq(lottery.exposedTickets(1).length, 500);
+        assertApproxEqAbs(lateTicketGas, secondTicketGas, 100);
+    }
+
+    function _buyAndMeasureGas() internal returns (uint256 used) {
+        vm.deal(player, PRICE);
+        vm.prank(player);
+        uint256 gasBefore = gasleft();
+        lottery.buyTicket{value: PRICE}(1);
+        used = gasBefore - gasleft();
+    }
+
+    /// @dev Mixes valid and rejected purchases. The first five steps make sure every kind is used.
+    function testFuzz_BuyTicket_PoolMatchesTicketsSold(uint256 price, uint256 seed) public {
+        price = bound(price, 1, 1e30);
+        _open(price, END);
+        _buy(owner, 1, price);
+        lottery.exposedTransition(1, Lottery.RoundState.CLOSED);
+        _open(price, END);
+
+        uint256 sold;
+        for (uint256 step = 0; step < 40; ++step) {
+            uint256 random = uint256(keccak256(abi.encode(seed, step)));
+            uint256 kind = step < 5 ? step : random % 5;
+            address buyer = address(uint160(0x10000 + (random >> 8) % 7));
+
+            if (kind <= 1) {
+                assertEq(_buy(buyer, 2, price), sold, "ticket index");
+                ++sold;
+                assertEq(lottery.exposedTickets(2)[sold - 1], buyer, "ticket owner");
+            } else {
+                _checkRejectedPurchase(kind, random >> 16, buyer, price);
+            }
+
+            assertEq(lottery.exposedTickets(2).length, sold, "tickets sold");
+            assertEq(_pool(2), price * sold, "pool");
+            assertEq(address(lottery).balance, price * (sold + 1), "balance");
+        }
+        assertEq(_pool(1), price, "earlier pool");
+    }
+
+    function _checkRejectedPurchase(uint256 kind, uint256 random, address buyer, uint256 price) internal {
+        bytes32 before = _salesSnapshot();
+        if (kind == 2) {
+            uint256 payment = random % (price * 2 + 1);
+            if (payment == price) payment = price + 1;
+            vm.expectRevert(abi.encodeWithSelector(Lottery.IncorrectPayment.selector, payment, price));
+            _buy(buyer, 2, payment);
+        } else if (kind == 3) {
+            uint256 wrongRound = random % 3;
+            if (wrongRound == 2) wrongRound = 3;
+            if (wrongRound == 1) {
+                vm.expectRevert(abi.encodeWithSelector(Lottery.RoundNotOpen.selector, 1, Lottery.RoundState.CLOSED));
+            } else {
+                vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, wrongRound));
+            }
+            _buy(buyer, wrongRound, price);
+        } else {
+            vm.warp(END + random % 365 days);
+            vm.expectRevert(abi.encodeWithSelector(Lottery.TicketSalesEnded.selector, 2, END));
+            _buy(buyer, 2, price);
+            vm.warp(START);
+        }
+        assertEq(_salesSnapshot(), before, "rejected purchase changed the lottery");
+    }
+
+    /// @dev Covers both rounds, both ticket lists and the contract balance.
+    function _salesSnapshot() internal view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                lottery.getRound(1),
+                lottery.getRound(2),
+                lottery.exposedTickets(1),
+                lottery.exposedTickets(2),
+                address(lottery).balance
+            )
+        );
     }
 
     // Ownership
