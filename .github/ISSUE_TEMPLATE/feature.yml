@@ -1,0 +1,45 @@
+name: Feature
+description: Propose new or changed behaviour
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be possible afterwards, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Each item should be something a test or a reviewer can check.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: dropdown
+    id: requirements
+    attributes:
+      label: Requirements affected
+      multiple: true
+      options:
+        - R1 Unpredictable
+        - R2 Unbiasable
+        - R3 Verifiable
+        - R4 Fixed rules
+        - R5 Guaranteed payout
+        - None
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Issues that must be finished first, such as "Blocked by #12".
+  - type: input
+    id: branch
+    attributes:
+      label: Suggested branch
+      description: Add the issue number once the issue exists.
+      placeholder: feature/12-buy-ticket
