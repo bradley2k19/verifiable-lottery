@@ -35,6 +35,12 @@ contract Lottery is Ownable2Step {
     event RoundOpened(uint256 indexed roundId, uint256 ticketPrice, uint256 endTime);
     event TicketBought(uint256 indexed roundId, uint256 ticketIndex, address indexed buyer);
 
+    /// @notice Ticket sales have ended, but the winner is not drawn yet. The round is not finished.
+    event DrawPending(uint256 indexed roundId, uint256 ticketCount, uint256 pool);
+
+    /// @notice The round is finished. Nobody bought a ticket, so there is no draw and no winner.
+    event EmptyRoundClosed(uint256 indexed roundId);
+
     error CurrentRoundNotClosed(uint256 roundId, RoundState state);
     error ZeroTicketPrice();
     error EndTimeNotInFuture(uint256 endTime, uint256 currentTime);
@@ -42,6 +48,7 @@ contract Lottery is Ownable2Step {
     error RoundDoesNotExist(uint256 roundId);
     error RoundNotOpen(uint256 roundId, RoundState state);
     error TicketSalesEnded(uint256 roundId, uint256 endTime);
+    error TicketSalesNotEnded(uint256 roundId, uint256 endTime);
     error IncorrectPayment(uint256 sent, uint256 ticketPrice);
     error InvalidTransition(uint256 roundId, RoundState from, RoundState to);
     error RenounceOwnershipDisabled();
@@ -86,6 +93,25 @@ contract Lottery is Ownable2Step {
         round.pool += msg.value;
 
         emit TicketBought(roundId, ticketIndex, msg.sender);
+    }
+
+    /// @notice Ends a round once its end time is reached. Anyone can call it, so the owner cannot stall a draw.
+    /// @dev A round with tickets waits for its draw in CALCULATING. An empty round goes straight to CLOSED.
+    /// @param roundId Round to close.
+    function closeRound(uint256 roundId) external {
+        Round storage round = _existingRound(roundId);
+        if (round.state != RoundState.OPEN) revert RoundNotOpen(roundId, round.state);
+        if (block.timestamp < round.endTime) revert TicketSalesNotEnded(roundId, round.endTime);
+
+        // The ticket list decides this, because the contract balance can also hold other ETH.
+        uint256 ticketCount = _tickets[roundId].length;
+        if (ticketCount == 0) {
+            _transition(roundId, RoundState.CLOSED);
+            emit EmptyRoundClosed(roundId);
+        } else {
+            _transition(roundId, RoundState.CALCULATING);
+            emit DrawPending(roundId, ticketCount, round.pool);
+        }
     }
 
     /// @notice Returns a past or current round.

@@ -2,10 +2,11 @@
 pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Lottery} from "../src/Lottery.sol";
 
-/// @dev Exposes the state change and ticket list, which have no public functions yet.
+/// @dev Gives tests direct access to state changes and the ticket list.
 contract LotteryHarness is Lottery {
     constructor(address initialOwner) Lottery(initialOwner) {}
 
@@ -530,6 +531,228 @@ contract LotteryTest is Test {
                 address(lottery).balance
             )
         );
+    }
+
+    // Closing rounds
+
+    /// @dev Opens round 1 and sells `ticketCount` tickets.
+    function _openWithTickets(uint256 ticketCount) internal {
+        _open(PRICE, END);
+        for (uint256 i = 0; i < ticketCount; ++i) {
+            _buy(player, 1, PRICE);
+        }
+    }
+
+    function _assertState(uint256 roundId, Lottery.RoundState state) internal view {
+        assertEq(uint256(lottery.getRound(roundId).state), uint256(state), "state");
+    }
+
+    /// @dev Checks that the call emitted exactly one event, with the given signature.
+    function _assertOnlyEvent(bytes32 signature) internal view {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1, "number of events");
+        assertEq(logs[0].topics[0], signature, "event");
+        assertEq(uint256(logs[0].topics[1]), 1, "round ID");
+    }
+
+    function test_CloseRound_WithTicketsWaitsForDraw() public {
+        _openWithTickets(3);
+        vm.warp(END);
+        vm.expectEmit(address(lottery));
+        emit Lottery.DrawPending(1, 3, PRICE * 3);
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CALCULATING);
+    }
+
+    function test_CloseRound_WithoutTicketsFinishesRound() public {
+        _openWithTickets(0);
+        vm.warp(END);
+        vm.expectEmit(address(lottery));
+        emit Lottery.EmptyRoundClosed(1);
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CLOSED);
+    }
+
+    function test_CloseRound_EachOutcomeEmitsOnlyItsOwnEvent() public {
+        uint256 beforeSales = vm.snapshotState();
+        _openWithTickets(1);
+        vm.warp(END);
+        vm.recordLogs();
+        lottery.closeRound(1);
+        _assertOnlyEvent(Lottery.DrawPending.selector);
+
+        vm.revertToState(beforeSales);
+        _openWithTickets(0);
+        vm.warp(END);
+        vm.recordLogs();
+        lottery.closeRound(1);
+        _assertOnlyEvent(Lottery.EmptyRoundClosed.selector);
+    }
+
+    function test_CloseRound_RevertWhen_OneSecondBeforeEndTime() public {
+        for (uint256 ticketCount = 0; ticketCount < 2; ++ticketCount) {
+            uint256 snapshot = vm.snapshotState();
+            _openWithTickets(ticketCount);
+            vm.warp(END - 1);
+            vm.expectRevert(abi.encodeWithSelector(Lottery.TicketSalesNotEnded.selector, 1, END));
+            lottery.closeRound(1);
+            _assertState(1, Lottery.RoundState.OPEN);
+            vm.revertToState(snapshot);
+        }
+    }
+
+    function test_CloseRound_AcceptedExactlyAtEndTime() public {
+        _checkCloses(END);
+    }
+
+    function test_CloseRound_AcceptedOneSecondAfterEndTime() public {
+        _checkCloses(END + 1);
+    }
+
+    function _checkCloses(uint256 time) internal {
+        uint256 snapshot = vm.snapshotState();
+        _openWithTickets(0);
+        vm.warp(time);
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CLOSED);
+
+        vm.revertToState(snapshot);
+        _openWithTickets(1);
+        vm.warp(time);
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CALCULATING);
+    }
+
+    function testFuzz_ExactlyOneOfBuyingAndClosingWorks(uint256 time, bool hasTickets) public {
+        time = bound(time, START, END + 365 days);
+        _openWithTickets(hasTickets ? 1 : 0);
+        vm.warp(time);
+
+        uint256 snapshot = vm.snapshotState();
+        vm.deal(player, PRICE);
+        vm.prank(player);
+        (bool bought,) = address(lottery).call{value: PRICE}(abi.encodeCall(Lottery.buyTicket, (1)));
+        vm.revertToState(snapshot);
+        (bool closed,) = address(lottery).call(abi.encodeCall(Lottery.closeRound, (1)));
+
+        assertEq(bought, time < END, "buying");
+        assertEq(closed, time >= END, "closing");
+    }
+
+    function test_CloseRound_AnyoneCanCloseWithTickets() public {
+        _checkAnyoneCanClose(1, Lottery.RoundState.CALCULATING);
+    }
+
+    function test_CloseRound_AnyoneCanCloseWithoutTickets() public {
+        _checkAnyoneCanClose(0, Lottery.RoundState.CLOSED);
+    }
+
+    function _checkAnyoneCanClose(uint256 ticketCount, Lottery.RoundState expected) internal {
+        address[3] memory callers = [owner, player, makeAddr("unrelated")];
+        for (uint256 i = 0; i < callers.length; ++i) {
+            uint256 snapshot = vm.snapshotState();
+            _openWithTickets(ticketCount);
+            vm.warp(END);
+            vm.prank(callers[i]);
+            lottery.closeRound(1);
+            _assertState(1, expected);
+            vm.revertToState(snapshot);
+        }
+    }
+
+    function test_CloseRound_RevertWhen_RoundDoesNotExist() public {
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, 1));
+        lottery.closeRound(1);
+
+        _openWithTickets(1);
+        vm.warp(END);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, 0));
+        lottery.closeRound(0);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundDoesNotExist.selector, 2));
+        lottery.closeRound(2);
+        _assertState(1, Lottery.RoundState.OPEN);
+    }
+
+    function test_CloseRound_RevertWhen_AlreadyCalculating() public {
+        _openWithTickets(1);
+        vm.warp(END);
+        lottery.closeRound(1);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundNotOpen.selector, 1, Lottery.RoundState.CALCULATING));
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CALCULATING);
+    }
+
+    function test_CloseRound_RevertWhen_AlreadyClosed() public {
+        _openWithTickets(0);
+        vm.warp(END);
+        lottery.closeRound(1);
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundNotOpen.selector, 1, Lottery.RoundState.CLOSED));
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CLOSED);
+    }
+
+    function test_CloseRound_EarlierRoundCannotCloseCurrentRound() public {
+        _openWithTickets(0);
+        vm.warp(END);
+        lottery.closeRound(1);
+        _open(PRICE, END + 1 days);
+        vm.warp(END + 1 days);
+
+        vm.expectRevert(abi.encodeWithSelector(Lottery.RoundNotOpen.selector, 1, Lottery.RoundState.CLOSED));
+        lottery.closeRound(1);
+        _assertState(2, Lottery.RoundState.OPEN);
+    }
+
+    function test_CloseRound_ForcedEthDoesNotMakeEmptyRoundLookSold() public {
+        _openWithTickets(0);
+        vm.deal(address(lottery), PRICE * 3);
+        vm.warp(END);
+        vm.expectEmit(address(lottery));
+        emit Lottery.EmptyRoundClosed(1);
+        lottery.closeRound(1);
+        _assertState(1, Lottery.RoundState.CLOSED);
+        assertEq(_pool(1), 0);
+        assertEq(address(lottery).balance, PRICE * 3);
+    }
+
+    function testFuzz_CloseRound_ChangesOnlyTheState(uint256 ticketCount) public {
+        ticketCount = bound(ticketCount, 0, 20);
+        _openWithTickets(ticketCount);
+        vm.warp(END);
+
+        Lottery.Round memory expected = lottery.getRound(1);
+        bytes32 ticketsBefore = keccak256(abi.encode(lottery.exposedTickets(1)));
+        uint256 balanceBefore = address(lottery).balance;
+
+        lottery.closeRound(1);
+
+        expected.state = ticketCount == 0 ? Lottery.RoundState.CLOSED : Lottery.RoundState.CALCULATING;
+        assertEq(keccak256(abi.encode(lottery.getRound(1))), keccak256(abi.encode(expected)), "round");
+        assertEq(keccak256(abi.encode(lottery.exposedTickets(1))), ticketsBefore, "tickets");
+        assertEq(address(lottery).balance, balanceBefore, "balance");
+        assertEq(lottery.currentRoundId(), 1, "current round");
+    }
+
+    /// @dev Uses the real contract, so nothing depends on the test-only functions.
+    function test_EmptyRound_OpenCloseAndOpenNextRound() public {
+        Lottery real = new Lottery(owner);
+        vm.prank(owner);
+        assertEq(real.openRound(PRICE, END), 1);
+
+        vm.warp(END);
+        vm.prank(player);
+        real.closeRound(1);
+        assertEq(uint256(real.getRound(1).state), uint256(Lottery.RoundState.CLOSED));
+
+        vm.prank(owner);
+        assertEq(real.openRound(PRICE * 2, END + 1 days), 2);
+        assertEq(real.currentRoundId(), 2);
+
+        Lottery.Round memory next = real.getRound(2);
+        assertEq(next.ticketPrice, PRICE * 2);
+        assertEq(next.endTime, END + 1 days);
+        assertEq(next.pool, 0);
+        assertEq(uint256(next.state), uint256(Lottery.RoundState.OPEN));
     }
 
     // Ownership
