@@ -1,0 +1,54 @@
+name: Bug
+description: Report behaviour that is wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: This repository is public. Never include private keys, API keys or RPC URLs.
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A failing test is ideal.
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Local
+        - CI
+        - Staging (Sepolia)
+        - Production (Sepolia)
+    validations:
+      required: true
+  - type: dropdown
+    id: requirements
+    attributes:
+      label: Requirements affected
+      multiple: true
+      options:
+        - R1 Unpredictable
+        - R2 Unbiasable
+        - R3 Verifiable
+        - R4 Fixed rules
+        - R5 Guaranteed payout
+        - None or not sure
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Commit, contract address, transaction links or logs.

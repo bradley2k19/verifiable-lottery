@@ -1,0 +1,32 @@
+name: Branch check
+
+# Runs for both branches so that the check name is always reported.
+# `edited` covers a pull request whose base branch is changed after it was opened.
+on:
+  pull_request:
+    branches: [staging, main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  source-branch:
+    name: Allowed source branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Only this repository's staging branch may target main
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          if [ "$BASE_REF" != "main" ]; then
+            echo "Target is $BASE_REF, so there is no source restriction."
+          elif [ "$HEAD_REPO" = "$THIS_REPO" ] && [ "$HEAD_REF" = "staging" ]; then
+            echo "Release from staging: allowed."
+          else
+            echo "::error::Pull requests into main must come from $THIS_REPO:staging. Target staging instead."
+            exit 1
+          fi
